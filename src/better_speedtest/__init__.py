@@ -250,7 +250,7 @@ IPPURE_URL = "https://my.ippure.com/v1/info"
 
 def public_info(proxy):
     pure = _fetch_json(IPPURE_URL, proxy, 4)
-    if pure:
+    if pure.get("ip"):
         row("公网", paint(pure["ip"], FOREGROUND) + (f"  AS{pure['asn']}" if pure.get("asn") else ""))
         row("运营", pure.get("asOrganization") or "Unknown")
         row("归属", " / ".join(filter(None, (pure.get("country"), pure.get("region"), pure.get("city")))) or "Unknown")
@@ -557,12 +557,20 @@ def _point_in_poly(x, y, poly):
 
 def _fetch_json(url, proxy, timeout=5):
     if sys.platform != "darwin":
-        from urllib.request import urlopen
+        from urllib.error import HTTPError, URLError
+        from urllib.request import Request, urlopen
         try:
-            with urlopen(url, timeout=timeout) as response:
+            request = Request(url, headers={"User-Agent": "Better-Speedtest/0.2.1", "Accept": "application/json"})
+            with urlopen(request, timeout=timeout) as response:
                 return parse_response(url, response.read())
-        except (OSError, ValueError, TypeError, KeyError):
-            return {}
+        except HTTPError as error:
+            reason = f"HTTP {error.code}"
+        except (OSError, URLError) as error:
+            cause = getattr(error, "reason", error)
+            reason = "Timeout" if isinstance(cause, TimeoutError) else "Connection error"
+        except (ValueError, TypeError, KeyError):
+            reason = "Invalid response"
+        return {"error": reason} if url == IPPURE_URL else {}
     path = ["--proxy", proxy or "", "--noproxy", ""]
     if not proxy:
         path.append("-4")
@@ -780,8 +788,8 @@ def ip_page():
     row("IP", paint(ip, FOREGROUND))
 
     title("IP属性", "IPPure")
-    if not pure:
-        row("状态", "Unavailable")
+    if not pure.get("ip"):
+        row("状态", pure.get("error", "Unavailable"))
     else:
         def flag_value(key, yes, no):
             state = pure.get(key)
@@ -816,7 +824,7 @@ def ip_page():
         prefix = f"{flag} " if flag else ""
         row(source, prefix + ", ".join(parts))
 
-    if pure:
+    if pure.get("ip"):
         loc_line("IPPure", pure.get("countryCode"), pure.get("country"), pure.get("region"), pure.get("city"))
     if whois.get("success", True) and whois.get("country"):
         loc_line("IPWhois", whois.get("country_code"), whois.get("country"), whois.get("region"), whois.get("city"))
