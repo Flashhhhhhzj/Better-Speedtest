@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "better-speedtest"
+version = "0.2.0"
+description = "Terminal network diagnostics and IP lookup for macOS, Windows and Linux"
+readme = "README.md"
+requires-python = ">=3.10"
+
+license = "LicenseRef-MITNC-1.0"
+license-files = ["LICENSE"]
+dependencies = [
+    "psutil>=6.0; sys_platform != 'darwin'",
+    "requests>=2.32; sys_platform != 'darwin'",
+]
+
+[project.urls]
+Repository = "https://github.com/Flashhhhhhzj/Better-Speedtest"
+
+[project.scripts]
+speedtest = "better_speedtest:main"
