@@ -1,10 +1,11 @@
-"""Linux and Windows networking. Throughput counts only this test's HTTP payload."""
+"""Linux and Windows network diagnostics and HTTP speed tests."""
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
 import shutil
 import socket
+from statistics import median
 import subprocess
 import sys
 import threading
@@ -99,6 +100,14 @@ def connection(ui):
                 ssid = command("iwgetid", name, "--raw")
                 if ssid:
                     ui.row("名称", "SSID " + ssid)
+    return device
+
+
+def counters(device):
+    adapter = psutil.net_io_counters(pernic=True, nowrap=False).get(device)
+    if adapter is None:
+        raise ValueError(f"无法读取网卡 {device} 的流量计数。")
+    return time.monotonic(), adapter.bytes_recv, adapter.bytes_sent
 
 
 class Transfers:
@@ -107,67 +116,96 @@ class Transfers:
         self.lock = threading.Lock()
         self.totals = [0, 0]
         self.errors = []
+        self.retries = 0
 
     def record(self, direction, size):
         with self.lock:
-            self.totals[direction] += size
-
-    def snapshot(self):
-        with self.lock:
-            return time.monotonic(), *self.totals
+            if not self.stop.is_set():
+                self.totals[direction] += size
 
     def worker(self, direction):
         size = 256 * 1024
-        try:
-            with requests.Session() as session:
-                while not self.stop.is_set():
-                    start = time.monotonic()
-                    if direction == 0:
-                        with session.get(DOWNLOAD, params={"bytes": size}, stream=True,
-                                         timeout=(3, 4), allow_redirects=False) as response:
-                            if response.status_code != 200:
-                                raise ValueError(f"HTTP {response.status_code}")
-                            for chunk in response.iter_content(65536):
-                                if self.stop.is_set():
-                                    return
-                                self.record(0, len(chunk))
-                    else:
-                        with session.post(UPLOAD, data=os.urandom(size), timeout=(3, 4),
-                                          allow_redirects=False) as response:
-                            if response.status_code != 200:
-                                raise ValueError(f"HTTP {response.status_code}")
-                            self.record(1, size)
-                    if time.monotonic() - start < 0.5:
-                        size = min(size * 2, 4 * 1024 * 1024)
-        except (requests.RequestException, ValueError) as error:
-            with self.lock:
-                self.errors.append(str(error))
+        failures = 0
+        while not self.stop.is_set():
+            try:
+                with requests.Session() as session:
+                    while not self.stop.is_set():
+                        start = time.monotonic()
+                        if direction == 0:
+                            with session.get(DOWNLOAD, params={"bytes": size}, stream=True,
+                                             timeout=(3, 3), allow_redirects=False) as response:
+                                if response.status_code != 200:
+                                    raise ValueError(f"HTTP {response.status_code}")
+                                received = 0
+                                for chunk in response.iter_content(65536):
+                                    if self.stop.is_set():
+                                        return
+                                    received += len(chunk)
+                                    self.record(0, len(chunk))
+                                if received != size:
+                                    raise ValueError("Incomplete download")
+                        else:
+                            with session.post(UPLOAD, data=os.urandom(size), timeout=(3, 3),
+                                              allow_redirects=False) as response:
+                                if response.status_code != 200:
+                                    raise ValueError(f"HTTP {response.status_code}")
+                                self.record(1, size)
+                        failures = 0
+                        if time.monotonic() - start < 0.5:
+                            size = min(size * 2, 4 * 1024 * 1024)
+            except (requests.RequestException, ValueError) as error:
+                if self.stop.is_set():
+                    return
+                failures += 1
+                if failures > 3:
+                    with self.lock:
+                        self.errors.append(str(error))
+                    return
+                if self.stop.wait(0.2 * failures):
+                    return
+                with self.lock:
+                    self.retries += 1
+                size = 256 * 1024
 
 
-def measure(ui, count):
-    ui.title("实时测速", "Cloudflare  1 s interval  HTTP RTT")
+def probe_latency(session):
+    start = time.monotonic()
+    try:
+        with session.get(DOWNLOAD, params={"bytes": 1}, timeout=(0.7, 0.7)) as response:
+            if response.status_code == 200:
+                return (time.monotonic() - start) * 1000
+    except requests.RequestException:
+        pass
+    return None
+
+
+def measure(ui, count, device):
+    ui.title("实时流量", f"{device}  1 s interval  HTTP RTT")
     transfer = Transfers()
     delays = []
-    initial = previous = transfer.snapshot()
+    initial = previous = counters(device)
     with ThreadPoolExecutor(max_workers=5) as pool, requests.Session() as probe:
         jobs = [pool.submit(transfer.worker, direction) for direction in (0, 0, 1, 1)]
+        pending = None
+        preview = False
         try:
             for index in range(1, count + 1):
-                latency = "—"
-                start = time.monotonic()
-                try:
-                    with probe.get(DOWNLOAD, params={"bytes": 1}, timeout=(0.7, 0.7)) as response:
-                        if response.status_code == 200:
-                            delays.append((time.monotonic() - start) * 1000)
-                            latency = f"{delays[-1]:.1f}"
-                except requests.RequestException:
-                    pass
+                if pending is None:
+                    pending = pool.submit(probe_latency, probe)
                 time.sleep(max(0, previous[0] + 1 - time.monotonic()))
-                current = transfer.snapshot()
+                current = counters(device)
                 elapsed = current[0] - previous[0]
                 rates = [(current[i] - previous[i]) / elapsed / 1e6 for i in (1, 2)]
-                ui.sample(*rates, latency)
-                sys.stdout.flush()
+                if min(rates) < 0:
+                    raise ValueError("网卡计数已重置，请重新测速。")
+                latency = "—"
+                if pending.done():
+                    delay = pending.result()
+                    pending = None
+                    if delay is not None:
+                        delays.append(delay)
+                        latency = f"{delay:.1f}"
+                preview = ui.live_sample(*rates, latency, index, count, preview)
                 previous = current
                 if all(job.done() for job in jobs):
                     break
@@ -175,9 +213,11 @@ def measure(ui, count):
             transfer.stop.set()
         for job in jobs:
             job.result()
+    if preview:
+        print(f"\033[{ui.LIVE_ROWS}A\033[J", end="")
     duration = previous[0] - initial[0]
     ui.title("测速结果", f"Cloudflare  {duration:.1f} s")
-    rates = [total / duration / 1e6 if total else None for total in previous[1:]]
+    rates = [total / duration / 1e6 if total else None for total in transfer.totals]
     if not any(rates):
         raise ValueError("Cloudflare 未返回有效传输数据，请检查网络或代理。")
     if ui.BOX and ui.INNER >= 49:
@@ -185,8 +225,12 @@ def measure(ui, count):
     else:
         for name, rate in zip(("下载", "上传"), rates):
             ui.row(name, f"{rate:.2f} MB/s  {rate*8:.2f} Mbps" if rate is not None else "N/A")
-    average = f"{sum(delays)/len(delays):.1f} ms" if delays else "N/A"
-    ui.row("HTTP RTT", f"Avg {average}  Replies {len(delays)}/{index}")
+    down, up = [(previous[i] - initial[i]) / duration / 1e6 for i in (1, 2)]
+    ui.row("网卡均速", f"↓ {down:.2f} MB/s   ↑ {up:.2f} MB/s   {index} samples")
+    typical = f"{median(delays):.1f} ms" if delays else "N/A"
+    ui.row("HTTP RTT", f"Median {typical}  Replies {len(delays)}/{index}")
+    if transfer.retries:
+        ui.row("重试", str(transfer.retries))
     ui.row("节点", HOST)
-    if transfer.errors:
+    if transfer.errors or None in rates:
         ui.row("状态", "Partial results")

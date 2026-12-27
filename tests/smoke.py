@@ -12,4 +12,7 @@ def check(args, expected):
 
 
 check(["ip"], ["公网 IP", "世界地图"])
-check(["-n", "3"], ["测速结果", "下载:", "上传:", "MB/s", "节点:"])
+expected = ["测速结果", "下载:", "上传:", "MB/s", "节点:", "网卡均速"]
+if sys.platform != "darwin":
+    expected += ["实时流量", "HTTP RTT:Median"]
+check(["-n", "3"], expected)

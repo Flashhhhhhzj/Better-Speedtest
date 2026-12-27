@@ -13,7 +13,7 @@ brew install Flashhhhhhzj/tap/better-speedtest
 三端均可使用 pip 从 GitHub 安装：
 
 ```sh
-python -m pip install https://github.com/Flashhhhhhzj/Better-Speedtest/releases/download/v0.2.1/better_speedtest-0.2.1-py3-none-any.whl
+python -m pip install https://github.com/Flashhhhhhzj/Better-Speedtest/releases/download/v0.2.2/better_speedtest-0.2.2-py3-none-any.whl
 ```
 
 从源码目录运行 `python -m pip install .`。Windows 可用 `py -m pip install .`。建议使用虚拟环境，避免与其他同名命令冲突。
@@ -29,11 +29,11 @@ speedtest ip
 | 平台 | 测速服务 | 实时读数 | 延迟 |
 | --- | --- | --- | --- |
 | macOS | Apple networkQuality | 网卡总流量，包含后台应用 | ICMP 1.1.1.1 |
-| Windows / Linux | Cloudflare speed.cloudflare.com | 本次 HTTP 测速传输量 | HTTP 往返时间 |
+| Windows / Linux | Cloudflare speed.cloudflare.com | 选中网卡总流量，包含后台应用 | HTTP 往返时间中位数 |
 
 macOS 需要系统自带的 networkQuality、curl 等工具。Windows 和 Linux 通过 Python 自动安装 requests 和 psutil。Windows 用 PowerShell、netsh 获取额外网络信息，Linux 可使用 iproute2 和 iwgetid。系统未提供的数据会省略。VPN 接口按名称识别，可能无法识别所有隧道。
 
-Windows 和 Linux 同时运行两路下载和两路上传。汇总按实际采样时长计算，上传只统计服务器确认的请求。不同平台的测量方法不同，结果可能有差异。测速会消耗较多流量。
+Windows 和 Linux 同时运行两路下载和两路上传。单路传输中断时自动重试，连续失败最多重试 3 次。大数字显示 Cloudflare 测速流量除以实际采样时长，上传只统计服务器确认的请求。网卡均速单独显示。不同平台的测量方法不同，结果可能有差异。测速会消耗较多流量。
 
 ## 公网 IP 与隐私
 

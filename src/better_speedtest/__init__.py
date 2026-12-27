@@ -228,6 +228,21 @@ def sample(down, up, latency):
                    paint(f"↑{up:.2f}{unit}", FOREGROUND), paint(f"{latency}ms", FOREGROUND)]))
 
 
+def live_sample(down, up, latency, index, count, preview):
+    if preview:
+        print(f"\033[{LIVE_ROWS}A", end="")
+    sample(down, up, latency)
+    size = shutil.get_terminal_size()
+    live = BOX and INNER >= 49 and size.lines >= LIVE_ROWS + 3 and size.columns > WIDTH
+    if live:
+        progress = round(10 * index / count)
+        track = "━" * progress + "┄" * (10 - progress)
+        title("实时网速", f"LIVE  {track}  {index}/{count}")
+        speed_panel(down, up)
+    sys.stdout.flush()
+    return live
+
+
 def system_proxy():
     settings = read("scutil", "--proxy")
     enabled = re.findall(r"(\w+)Enable : 1", settings)
@@ -415,7 +430,6 @@ def measure(device, count, system_route):
     start = time.monotonic()
     title("实时流量", f"{device}  1 s interval  ICMP 1.1.1.1" if INNER >= 48 else f"{device}  MB/s")
     delays = []
-    live = BOX and INNER >= 49 and shutil.get_terminal_size().lines >= LIVE_ROWS + 3
     preview = False
     initial = previous = counters(device)
     args = ["networkQuality", "-c", "-M", str(count + 1)]
@@ -436,16 +450,7 @@ def measure(device, count, system_route):
                 down, up = [(current[i] - previous[i]) / elapsed / 1e6 for i in (1, 2)]
                 if min(down, up) < 0:
                     raise ValueError("网卡计数已重置，请重新测速。")
-                if preview:
-                    print(f"\033[{LIVE_ROWS}A", end="")
-                sample(down, up, latency)
-                preview = live and shutil.get_terminal_size().columns > WIDTH
-                if preview:
-                    progress = round(10 * index / count)
-                    track = "━" * progress + "┄" * (10 - progress)
-                    title("实时网速", f"LIVE  {track}  {index}/{count}")
-                    speed_panel(down, up)
-                sys.stdout.flush()
+                preview = live_sample(down, up, latency, index, count, preview)
                 previous = current
             output, error = test.communicate(timeout=10)
         finally:
@@ -560,7 +565,7 @@ def _fetch_json(url, proxy, timeout=5):
         from urllib.error import HTTPError, URLError
         from urllib.request import Request, urlopen
         try:
-            request = Request(url, headers={"User-Agent": "Better-Speedtest/0.2.1", "Accept": "application/json"})
+            request = Request(url, headers={"User-Agent": "Better-Speedtest/0.2.2", "Accept": "application/json"})
             with urlopen(request, timeout=timeout) as response:
                 return parse_response(url, response.read())
         except HTTPError as error:
@@ -881,8 +886,8 @@ def main():
             ip_page()
         elif sys.platform != "darwin":
             from . import portable
-            portable.connection(sys.modules[__name__])
-            portable.measure(sys.modules[__name__], options.n)
+            device = portable.connection(sys.modules[__name__])
+            portable.measure(sys.modules[__name__], options.n, device)
         else:
             device, wifi, system_route = connection()
             with ThreadPoolExecutor(max_workers=1) as pool:
