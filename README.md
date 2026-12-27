@@ -4,10 +4,16 @@
 
 ## 安装
 
-从 GitHub 安装：
+macOS 可通过 Homebrew 安装：
 
 ```sh
-python -m pip install https://github.com/Flashhhhhhzj/Better-Speedtest/archive/refs/tags/v0.2.0.zip
+brew install Flashhhhhhzj/tap/better-speedtest
+```
+
+三端均可使用 pip 从 GitHub 安装：
+
+```sh
+python -m pip install https://github.com/Flashhhhhhzj/Better-Speedtest/releases/download/v0.2.0/better_speedtest-0.2.0-py3-none-any.whl
 ```
 
 从源码目录运行 `python -m pip install .`。Windows 可用 `py -m pip install .`。建议使用虚拟环境，避免与其他同名命令冲突。
